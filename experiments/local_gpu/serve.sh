@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Start the two local servers SED needs on one GPU, in the background:
+#   :8000  chat model  (agent, judge, policy writer) with tool calling
+#   :8001  embedding model (policy retrieval / placement)
+#
+#   bash experiments/local_gpu/serve.sh          # start, wait until ready
+#   bash experiments/local_gpu/serve.sh stop     # stop both
+#
+# Override any default via env, e.g.  CHAT_MODEL=Qwen/Qwen3-14B bash .../serve.sh
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${ROOT}"
+LOG_DIR="${ROOT}/logs/vllm"; mkdir -p "${LOG_DIR}"
+
+CHAT_MODEL="${CHAT_MODEL:-Qwen/Qwen3-30B-A3B-Instruct-2507-FP8}"
+SERVED_NAME="${SERVED_NAME:-sed-local}"          # must match FIREWORKS_MODEL etc. in .env
+TOOL_PARSER="${TOOL_PARSER:-hermes}"             # Qwen-family tool-call format
+CHAT_GPU_FRAC="${CHAT_GPU_FRAC:-0.78}"
+MAX_LEN="${MAX_LEN:-32768}"
+
+EMBED_MODEL="${EMBED_MODEL:-Qwen/Qwen3-Embedding-0.6B}"
+EMBED_GPU_FRAC="${EMBED_GPU_FRAC:-0.12}"
+
+if [[ "${1:-}" == "stop" ]]; then
+  for f in "${LOG_DIR}"/*.pid; do [[ -f "$f" ]] && kill "$(cat "$f")" 2>/dev/null && rm -f "$f"; done
+  echo "stopped"; exit 0
+fi
+
+# shellcheck disable=SC1091
+[[ -f .venv/bin/activate ]] && source .venv/bin/activate
+
+# Newer vLLM selects pooling with --runner; older releases used --task embed.
+if vllm serve --help=all 2>/dev/null | grep -q -- "--runner"; then EMBED_FLAG=(--runner pooling); else EMBED_FLAG=(--task embed); fi
+
+echo "==> embed  ${EMBED_MODEL} on :8001 (gpu frac ${EMBED_GPU_FRAC})"
+nohup vllm serve "${EMBED_MODEL}" --port 8001 "${EMBED_FLAG[@]}" \
+  --gpu-memory-utilization "${EMBED_GPU_FRAC}" --max-model-len 8192 \
+  > "${LOG_DIR}/embed.log" 2>&1 &
+echo $! > "${LOG_DIR}/embed.pid"
+
+# Start the small model first so the chat server sizes its KV cache around it.
+until curl -sf localhost:8001/v1/models >/dev/null; do
+  kill -0 "$(cat "${LOG_DIR}/embed.pid")" 2>/dev/null || { echo "embed server died; see ${LOG_DIR}/embed.log" >&2; exit 1; }
+  sleep 5
+done
+
+echo "==> chat   ${CHAT_MODEL} as '${SERVED_NAME}' on :8000 (gpu frac ${CHAT_GPU_FRAC})"
+nohup vllm serve "${CHAT_MODEL}" --port 8000 --served-model-name "${SERVED_NAME}" \
+  --enable-auto-tool-choice --tool-call-parser "${TOOL_PARSER}" \
+  --gpu-memory-utilization "${CHAT_GPU_FRAC}" --max-model-len "${MAX_LEN}" \
+  > "${LOG_DIR}/chat.log" 2>&1 &
+echo $! > "${LOG_DIR}/chat.pid"
+
+until curl -sf localhost:8000/v1/models >/dev/null; do
+  kill -0 "$(cat "${LOG_DIR}/chat.pid")" 2>/dev/null || { echo "chat server died; see ${LOG_DIR}/chat.log" >&2; exit 1; }
+  sleep 10
+done
+echo "==> both servers ready (logs in ${LOG_DIR})"
+nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader
