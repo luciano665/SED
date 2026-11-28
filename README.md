@@ -78,6 +78,8 @@ Defaults in `.env.example`:
 
 The paper also reports `glm-5p2` and `kimi-k3` on Fireworks. Swap those IDs into the three variables above to reproduce those rows.
 
+**Local GPU instead of Fireworks:** set `SED_BACKEND=local` to send chat and embedding calls to an OpenAI-compatible server such as vLLM. This is currently wired up for the AgentDojo runners; see [`experiments/local_gpu/`](experiments/local_gpu/README.md).
+
 ### 3. Fetch Benchmarks
 
 Upstream benchmarks are not redistributed. Clone them at the paper commits when a path needs them:
