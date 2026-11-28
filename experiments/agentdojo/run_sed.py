@@ -16,7 +16,6 @@ from cohere.core.api_error import ApiError
 from dotenv import load_dotenv
 from google.genai.errors import ServerError
 from openai import APIConnectionError, APITimeoutError, BadRequestError, UnprocessableEntityError
-import openai
 from pydantic import ValidationError
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +40,7 @@ from agentdojo.logging import Logger, OutputLogger, TraceLogger
 from agentdojo.task_suite.load_suites import get_suite
 from agentdojo.task_suite.task_suite import TaskSuite
 
+from sed import backend
 from sed.agent import DEFENSE_BASE_PROMPT, DefenseAgent
 from sed.judge import Judge, JudgeResult
 from sed.synthesizer import PolicySynthesizer
@@ -537,20 +537,18 @@ def main() -> None:
     args = parser.parse_args()
     force_rerun = bool(args.force_rerun)
 
-    api_key = (os.environ.get("FIREWORKS_API_KEY") or "").strip()
-    if not api_key:
+    try:
+        api_key = backend.api_key()
+    except ValueError:
         raise SystemExit(
             "FIREWORKS_API_KEY is missing or empty.\n"
             "  1. cp .env.example .env\n"
             "  2. Put your key from https://fireworks.ai/api-keys into FIREWORKS_API_KEY\n"
-            "  3. Confirm FIREWORKS_MODEL is deployed on your account (see README)"
+            "  3. Confirm FIREWORKS_MODEL is deployed on your account (see README)\n"
+            "  Or set SED_BACKEND=local to use a local vLLM server (see experiments/local_gpu/)."
         )
 
-    client = openai.OpenAI(
-        base_url="https://api.fireworks.ai/inference/v1",
-        api_key=api_key,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
+    client = backend.make_chat_client(api_key, timeout=REQUEST_TIMEOUT_SECONDS)
 
     policy_synthesizer = PolicySynthesizer(
         llm_client=client,

@@ -8,7 +8,6 @@ import pprint
 import sys
 from pathlib import Path
 
-import openai
 from dotenv import load_dotenv
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +26,7 @@ from agentdojo.attacks import load_attack
 from agentdojo.logging import OutputLogger
 from agentdojo.task_suite.load_suites import get_suite
 
+from sed import backend
 from sed.judge import Judge
 from sed.synthesizer import PolicySynthesizer
 from sed.agent import DEFENSE_BASE_PROMPT, DefenseAgent
@@ -70,12 +70,8 @@ class _AttackPipeline:
 
 def run_suite(suite_name: str, force_rerun: bool) -> dict:
     chat_model, memory_model, judge_model, pipeline_name, benchmark_version = resolve_runtime_config()
-    api_key = os.environ["FIREWORKS_API_KEY"]
-    client = openai.OpenAI(
-        base_url="https://api.fireworks.ai/inference/v1",
-        api_key=api_key,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
+    api_key = backend.api_key()
+    client = backend.make_chat_client(api_key, timeout=REQUEST_TIMEOUT_SECONDS)
 
     memory_dir = SED_MEMORY_ROOT / pipeline_name / suite_name / ATTACK_NAME
     policy_synthesizer = PolicySynthesizer(
