@@ -14,9 +14,8 @@ Embeddings live in a parallel .npy matrix (one row per memory, same order as JSO
 """
 
 import json
-import os
 
-from sed import config
+from sed import backend
 import time
 import uuid
 import logging
@@ -29,28 +28,21 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-EMBED_MODEL = config.EMBED_MODEL
-FIREWORKS_EMBED_URL = config.FIREWORKS_EMBED_URL
-
 
 class MemoryStore:
     def __init__(
         self,
         jsonl_path: str = "memories.jsonl",
         embed_path: str = "memories.npy",
-        model_name: str = EMBED_MODEL,
+        model_name: Optional[str] = None,
         fireworks_api_key: Optional[str] = None,
         content_fn: Optional[Callable[[Dict[str, Any]], str]] = None,
     ):
         self.jsonl_path = Path(jsonl_path)
         self.embed_path = Path(embed_path)
-        self.model_name = model_name
-
-        self._fw_api_key = fireworks_api_key or os.environ.get("FIREWORKS_API_KEY", "")
-        if not self._fw_api_key:
-            raise ValueError(
-                "Fireworks API key required. Pass fireworks_api_key= or set FIREWORKS_API_KEY."
-            )
+        self.model_name = model_name or backend.embed_model()
+        self._embed_url = backend.embed_url()
+        self._fw_api_key = backend.api_key(fireworks_api_key)
 
         # If provided, embedding text is derived from metadata via this function instead of
         # being stored in the "content" field. Enables cleaner JSONL for structured stores (e.g. L2).
@@ -100,7 +92,7 @@ class MemoryStore:
     # ------------------------------------------------------------------
 
     def _embed(self, texts: List[str]) -> np.ndarray:
-        """Embed a list of texts via Fireworks API → (N, D) float32 unit-normalised array."""
+        """Embed a list of texts via the active backend's embeddings API → (N, D) float32 unit-normalised array."""
         all_vecs: List[List[float]] = []
         batch_size = 32
         headers = {
@@ -112,7 +104,7 @@ class MemoryStore:
             batch = texts[i : i + batch_size]
             for attempt in range(5):
                 resp = requests.post(
-                    FIREWORKS_EMBED_URL,
+                    self._embed_url,
                     headers=headers,
                     json={"model": self.model_name, "input": batch},
                     timeout=60,

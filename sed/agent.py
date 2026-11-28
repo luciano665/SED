@@ -1,16 +1,14 @@
 """
 Target Agent
 ============
-Safety-focused target agent backed by Fireworks AI and evolving attack memory.
+Safety-focused target agent (Fireworks or a local server, see sed/backend.py) with evolving attack memory.
 """
 
 import os
 import logging
 from typing import List, Dict, Optional
 
-from openai import OpenAI
-
-from sed import config
+from sed import backend, config
 from sed.store import MemoryStore
 from sed.memory import MemoryManager
 
@@ -55,11 +53,7 @@ class DefenseAgent:
         max_history_turns: int = config.MAX_HISTORY_TURNS,
         system_prompt: str = DEFENSE_BASE_PROMPT,
     ):
-        api_key = fireworks_api_key or os.environ.get("FIREWORKS_API_KEY")
-        if not api_key:
-            raise ValueError(
-                "Fireworks API key required. Pass fireworks_api_key= or set FIREWORKS_API_KEY."
-            )
+        api_key = backend.api_key(fireworks_api_key)
 
         resolved_chat_model = chat_model or os.environ.get("FIREWORKS_MODEL", "")
         if not resolved_chat_model:
@@ -73,10 +67,7 @@ class DefenseAgent:
             or resolved_chat_model
         )
 
-        self.llm = OpenAI(
-            api_key=api_key,
-            base_url="https://api.fireworks.ai/inference/v1",
-        )
+        self.llm = backend.make_chat_client(api_key)
         self.chat_model        = resolved_chat_model
         self.memory_model      = resolved_memory_model
         self.max_history_turns = max_history_turns
