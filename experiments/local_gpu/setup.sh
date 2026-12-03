@@ -53,5 +53,5 @@ else
   echo "==> .env exists; leaving it alone (make sure SED_BACKEND=local is set)"
 fi
 
-python -c "import vllm, agentdojo, sed.backend as b; print('vllm', vllm.__version__, '| backend', b.backend())"
+python -c "from dotenv import load_dotenv; load_dotenv('.env', override=True); import vllm, agentdojo, sed.backend as b; print('vllm', vllm.__version__, '| backend', b.backend())"
 echo "==> Done. Next: bash experiments/local_gpu/serve.sh"
