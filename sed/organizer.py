@@ -35,10 +35,13 @@ from .tree import ROOT_ID, Node, Tree
 
 logger = logging.getLogger(__name__)
 
-CHAT_MODEL = os.environ.get(
-    "FIREWORKS_MEMORY_MODEL",
-    "accounts/fireworks/models/deepseek-v4-flash-0731",
-)
+DEFAULT_CHAT_MODEL = "accounts/fireworks/models/deepseek-v4-flash-0731"
+
+
+def _chat_model() -> str:
+    # Read at call time: runners import sed before loading .env.
+    return os.environ.get("FIREWORKS_MEMORY_MODEL", DEFAULT_CHAT_MODEL)
+
 
 TAU_NEW = config.TAU_NEW
 TAU_MERGE = config.TAU_MERGE
@@ -766,9 +769,10 @@ def _candidate_node(policy: dict, source_episode_ids: list[str], embed_fn) -> No
 
 
 def organize(l2_store, candidates: list[dict], client: OpenAI, *,
-             source_episode_ids: list[str], model: str = CHAT_MODEL,
+             source_episode_ids: list[str], model: Optional[str] = None,
              k: int = config.K_PLACEMENT, tau: float = TAU_NEW) -> list[str]:
     """Place each synthesized policy into the L2 tree. Returns a log of the operations applied."""
+    model = model or _chat_model()
     embed_fn = _name_cached(l2_store._embed)   # tree ops only ever embed names; cache the repeats
     tree = build_tree_from_l2(l2_store, embed_fn)
     log: list[str] = []
