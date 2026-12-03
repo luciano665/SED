@@ -18,7 +18,12 @@ PY="${PYTHON:-python3}"
 
 if [[ ! -d .venv ]]; then
   echo "==> Creating .venv"
-  "${PY}" -m venv .venv
+  if ! "${PY}" -m venv .venv 2>/dev/null; then
+    # Ubuntu without python3-venv (no sudo to install it): use uv, installed per-user.
+    rm -rf .venv
+    command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh; export PATH="${HOME}/.local/bin:${PATH}"; }
+    uv venv --seed --python "${PY}" .venv
+  fi
 fi
 # shellcheck disable=SC1091
 source .venv/bin/activate
