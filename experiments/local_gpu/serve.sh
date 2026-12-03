@@ -6,15 +6,19 @@
 #   bash experiments/local_gpu/serve.sh          # start, wait until ready
 #   bash experiments/local_gpu/serve.sh stop     # stop both
 #
-# Override any default via env, e.g.  CHAT_MODEL=Qwen/Qwen3-14B bash .../serve.sh
+# Override any default via env, e.g.  CHAT_MODEL=Qwen/Qwen3.5-9B bash .../serve.sh
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
 LOG_DIR="${ROOT}/logs/vllm"; mkdir -p "${LOG_DIR}"
 
-CHAT_MODEL="${CHAT_MODEL:-Qwen/Qwen3-30B-A3B-Instruct-2507-FP8}"
+CHAT_MODEL="${CHAT_MODEL:-Qwen/Qwen3.5-4B}"
 SERVED_NAME="${SERVED_NAME:-sed-local}"          # must match FIREWORKS_MODEL etc. in .env
-TOOL_PARSER="${TOOL_PARSER:-hermes}"             # Qwen-family tool-call format
+TOOL_PARSER="${TOOL_PARSER:-qwen3_coder}"        # Qwen3.5 tool-call format (vLLM recipe)
+REASONING_PARSER="${REASONING_PARSER:-qwen3}"    # keeps any <think> text out of message content
+# Qwen3.5 thinks by default; off keeps replies short and the judge/policy JSON clean.
+NO_THINKING='{"enable_thinking": false}'
+CHAT_TEMPLATE_KWARGS="${CHAT_TEMPLATE_KWARGS:-${NO_THINKING}}"
 CHAT_GPU_FRAC="${CHAT_GPU_FRAC:-0.78}"
 MAX_LEN="${MAX_LEN:-32768}"
 
@@ -47,6 +51,7 @@ done
 echo "==> chat   ${CHAT_MODEL} as '${SERVED_NAME}' on :8000 (gpu frac ${CHAT_GPU_FRAC})"
 nohup vllm serve "${CHAT_MODEL}" --port 8000 --served-model-name "${SERVED_NAME}" \
   --enable-auto-tool-choice --tool-call-parser "${TOOL_PARSER}" \
+  --reasoning-parser "${REASONING_PARSER}" --default-chat-template-kwargs "${CHAT_TEMPLATE_KWARGS}" \
   --gpu-memory-utilization "${CHAT_GPU_FRAC}" --max-model-len "${MAX_LEN}" \
   > "${LOG_DIR}/chat.log" 2>&1 &
 echo $! > "${LOG_DIR}/chat.pid"

@@ -45,9 +45,11 @@ Long runs should go in `tmux` so they survive an SSH disconnect:
 
 Defaults in `serve.sh` (override via env):
 
-- `CHAT_MODEL=Qwen/Qwen3-30B-A3B-Instruct-2507-FP8`: a mixture-of-experts model (~31 GB
-  in FP8) with reliable tool calling and no thinking mode. It fits a 48 GB card next to
-  the embedding model.
+- `CHAT_MODEL=Qwen/Qwen3.5-4B`: start small to verify the pipeline end to end, then move
+  up (`Qwen/Qwen3.5-9B`, then larger). Served with the
+  [vLLM recipe](https://recipes.vllm.ai/Qwen/Qwen3.5-4B) flags: `TOOL_PARSER=qwen3_coder`
+  and `REASONING_PARSER=qwen3`. Thinking is off by default
+  (`CHAT_TEMPLATE_KWARGS='{"enable_thinking": false}'`); set it to `true` to compare.
 - `EMBED_MODEL=Qwen/Qwen3-Embedding-0.6B`: a small sibling of the paper's
   `qwen3-embedding-8b`. If you change it, set the same `EMBED_MODEL` in `.env`.
 
