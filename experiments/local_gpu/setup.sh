@@ -18,11 +18,15 @@ PY="${PYTHON:-python3}"
 
 if [[ ! -d .venv ]]; then
   echo "==> Creating .venv"
-  if ! "${PY}" -m venv .venv 2>/dev/null; then
-    # Ubuntu without python3-venv (no sudo to install it): use uv, installed per-user.
+  # Triton (used by vLLM) compiles C helpers at startup and needs Python.h. A system
+  # Python without python3-dev / python3-venv (and no sudo to add them) can't serve,
+  # so fall back to a uv-managed Python, which ships its headers.
+  HAS_HEADERS='import os, sys, sysconfig; sys.exit(not os.path.exists(os.path.join(sysconfig.get_paths()["include"], "Python.h")))'
+  if ! { "${PY}" -c "${HAS_HEADERS}" && "${PY}" -m venv .venv 2>/dev/null; }; then
+    echo "    system Python lacks venv or headers; using a uv-managed Python 3.12"
     rm -rf .venv
     command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh; export PATH="${HOME}/.local/bin:${PATH}"; }
-    uv venv --seed --python "${PY}" .venv
+    uv venv --seed --managed-python --python 3.12 .venv
   fi
 fi
 # shellcheck disable=SC1091
