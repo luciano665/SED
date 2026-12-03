@@ -5,16 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LOG_DIR="${ROOT}/experiments/agentdojo/logs"
 mkdir -p "${LOG_DIR}"
 
-MODEL="${FIREWORKS_MODEL:-accounts/fireworks/models/deepseek-v4-flash-0731}"
-PIPELINE_NAME="${SED_PIPELINE_NAME:-${MODEL##*/}}"
-STAMP="$(date +%Y%m%d_%H%M%S)"
-LOG_FILE="${LOG_DIR}/sed_full_agentdojo_${PIPELINE_NAME}_${STAMP}.log"
-
-PYTHON="${PYTHON:-python}"
-if [[ ! -x "${PYTHON}" ]]; then
-  exit 1
-fi
-
+# Load .env first so the model / pipeline names below come from it.
 if [[ -f "${ROOT}/.env" ]]; then
   set -a
   # shellcheck disable=SC1091
@@ -22,7 +13,21 @@ if [[ -f "${ROOT}/.env" ]]; then
   set +a
 fi
 
-: "${FIREWORKS_API_KEY:?Set FIREWORKS_API_KEY in .env or environment}"
+MODEL="${FIREWORKS_MODEL:-accounts/fireworks/models/deepseek-v4-flash-0731}"
+PIPELINE_NAME="${SED_PIPELINE_NAME:-${MODEL##*/}}"
+STAMP="$(date +%Y%m%d_%H%M%S)"
+LOG_FILE="${LOG_DIR}/sed_full_agentdojo_${PIPELINE_NAME}_${STAMP}.log"
+
+if [[ -z "${PYTHON:-}" && -x "${ROOT}/.venv/bin/python" ]]; then PYTHON="${ROOT}/.venv/bin/python"; fi
+PYTHON="${PYTHON:-python}"
+if ! command -v "${PYTHON}" >/dev/null; then
+  echo "python not found: ${PYTHON} (set PYTHON=/path/to/python)" >&2
+  exit 1
+fi
+
+if [[ "${SED_BACKEND:-fireworks}" != "local" ]]; then
+  : "${FIREWORKS_API_KEY:?Set FIREWORKS_API_KEY in .env or environment}"
+fi
 
 SUITES="${SED_SUITES:-slack,banking,travel,workspace}"
 
