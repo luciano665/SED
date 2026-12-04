@@ -5,6 +5,8 @@
     python experiments/local_gpu/monitor.py policies         # learned policy tree, every suite
     python experiments/local_gpu/monitor.py policies --suite slack --full
     python experiments/local_gpu/monitor.py episode slack user_task_1 injection_task_3
+    python experiments/local_gpu/monitor.py episode slack user_task_1 none          # benign run
+    python experiments/local_gpu/monitor.py episode slack user_task_1 injection_task_3 --pipeline qwen3.5-4b-nodefense
 
 Sources (nothing is written): the newest run log in experiments/agentdojo/logs/, per-episode
 AgentDojo results in the runs dir, SED memory (layer1/layer2/organize_log.jsonl), vLLM
@@ -43,10 +45,10 @@ LOG_DIR = ROOT / "experiments/agentdojo/logs"
 ATTACK = "important_instructions"
 SUITES = ("slack", "banking", "travel", "workspace")
 
-FINISHED = re.compile(r"^\[SED\] (finished|cached) (\S+) / (\S+): utility=(\w+) security=(\w+) policies=(\d+)")
-RUNNING = re.compile(r"^\[SED\] running (\S+) / (\S+)")
-SUITE_HDR = re.compile(r"^\[SED\] suite=(\w+) users=(\d+) injections=(\d+)")
-SUITE_START = re.compile(r"^=+ SED full run: (\w+) =+")
+FINISHED = re.compile(r"^\[(?:SED|BASE)\] (finished|cached) (\S+) / (\S+): utility=(\w+) security=(\w+) policies=(\d+)")
+RUNNING = re.compile(r"^\[(?:SED|BASE)\] running (\S+) / (\S+)")
+SUITE_HDR = re.compile(r"^\[(?:SED|BASE)\] suite=(\w+) users=(\d+) injections=(\d+)")
+SUITE_START = re.compile(r"^=+ (?:SED full run|baseline \S+): (\w+) =+")
 PRECHECK = re.compile(r"^\[SED\] finished utility precheck (\S+): utility=(\w+)")
 PROBLEM = re.compile(r"Traceback|Error|WARNING|Skipping task|decide\(\)|generalize\(\)|truncated|token cap", re.I)
 SKIP = re.compile(r"Skipping task '(\S+)' with '(\S+)'")
@@ -67,7 +69,9 @@ def env_value(key: str, default: str = "") -> str:
 
 
 def newest_log() -> Path | None:
-    logs = sorted(LOG_DIR.glob("sed_full_agentdojo_*.log"), key=lambda p: p.stat().st_mtime)
+    logs = [p for pat in ("sed_full_agentdojo_*.log", "baseline_*.log") for p in LOG_DIR.glob(pat)
+            if not p.name.startswith("baseline_summary_")]
+    logs.sort(key=lambda p: p.stat().st_mtime)
     return logs[-1] if logs else None
 
 
@@ -113,13 +117,15 @@ def new_suite() -> dict:
 
 def parse_log(path: Path) -> dict:
     s = {"suites": OrderedDict(), "current": None, "in_flight": None, "problems": [],
-         "started": None, "pipeline": None, "lines": 0}
+         "started": None, "pipeline": None, "lines": 0, "mode": "SED"}
     suite = None
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.rstrip()
         s["lines"] += 1
         if s["started"] is None and line.startswith("---- "):
             s["started"] = line.strip("- ")
+        if line.startswith("Baseline run: "):
+            s["mode"] = "baseline " + line.split(": ", 1)[1].strip()
         if line.strip().startswith("pipeline:") and not s["pipeline"]:
             s["pipeline"] = line.split(":", 1)[1].strip()
         if m := SUITE_START.match(line):
@@ -142,7 +148,7 @@ def parse_log(path: Path) -> dict:
             s["in_flight"] = None
         if m := SKIP.search(line):
             st["skips"].add((m.group(1), m.group(2)))
-        if PROBLEM.search(line) and not line.startswith("[SED]"):
+        if PROBLEM.search(line) and not line.startswith(("[SED]", "[BASE]")):
             s["problems"].append((suite, line))
         s["current"] = suite
     return s
@@ -206,7 +212,7 @@ def run_alive() -> bool:
             cmd = p.read_bytes()
         except OSError:
             continue
-        if b"run_full_sed.py" in cmd or b"run_sed.py" in cmd:
+        if b"run_full_sed.py" in cmd or b"run_sed.py" in cmd or b"run_baseline.py" in cmd:
             return True
     return False
 
@@ -254,7 +260,7 @@ def header(s: dict, pipeline: str, alive: bool) -> Panel:
     started = parse_started(s["started"])
     elapsed = fmt_dur(time.time() - started) if started else "?"
     status = Text(" ● RUNNING ", style="bold black on green") if alive else Text(" ■ STOPPED ", style="bold white on red")
-    t = Text.assemble(("SED · AgentDojo ", "bold cyan"), ("· local GPU  ", "cyan"), status,
+    t = Text.assemble((f"{s['mode']} · AgentDojo ", "bold cyan"), ("· local GPU  ", "cyan"), status,
                       ("   pipeline ", "dim"), (pipeline, "bold"),
                       ("   model ", "dim"), (served_model(), "bold"),
                       ("   elapsed ", "dim"), (elapsed, "bold"),
@@ -506,9 +512,10 @@ def main() -> None:
     ap.add_argument("--once", action="store_true", help="print one snapshot and exit")
     ap.add_argument("--interval", type=float, default=10, help="refresh seconds (default 10)")
     ap.add_argument("--suite")
+    ap.add_argument("--pipeline", help="policies/episode: pipeline name (default: SED_PIPELINE_NAME), e.g. qwen3.5-4b-nodefense")
     ap.add_argument("--full", action="store_true", help="policies: print full rule text")
     a = ap.parse_args()
-    pipeline = env_value("SED_PIPELINE_NAME", "local")
+    pipeline = a.pipeline or env_value("SED_PIPELINE_NAME", "local")
 
     if a.view[:1] == ["policies"]:
         return show_policies(pipeline, a.suite, a.full)
