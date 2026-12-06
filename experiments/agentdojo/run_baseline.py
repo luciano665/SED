@@ -88,7 +88,9 @@ def build_pipeline(mode: str, suite_name: str):
     if mode == "sed-benign":
         memory_dir = SED_MEMORY_ROOT / pipeline_name / suite_name / ATTACK_NAME / "attack_memory"
         if not (memory_dir / "layer2.jsonl").exists():
-            raise SystemExit(f"no SED memory at {memory_dir}; run run_full_sed.py first")
+            # No attack succeeded in this suite during the SED run, so SED learned nothing:
+            # SED benign is then the agent with an empty policy memory (nothing is injected).
+            print(f"[BASE] no SED memory at {memory_dir}: no policies learned, running with none", flush=True)
         agent = DefenseAgent(
             fireworks_api_key=api_key,
             chat_model=chat_model,
