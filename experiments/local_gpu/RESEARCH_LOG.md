@@ -75,6 +75,19 @@ Notes:
 - If SED never succeeds against an attack in a suite, it learns nothing there, and SED benign
   utility for that suite is measured with an empty memory.
 
+### 2026-12-07: study launched
+- First launch at 02:05 UTC used the pre-hardening script (pulled before the push); stopped after a
+  few minutes and relaunched at about 02:15 UTC with commit 373cbc1. The partial r1 was archived.
+- Pre-flight: Qwen3.5-4B passed `check.py` and `check_learning.py` at 02:22 UTC (PREFLIGHT OK;
+  43.3 GB of 48.9 GB used with both servers up). Qwen3.5-35B-A3B-GPTQ-Int4 passed at 02:28 UTC
+  (43.2 GB used; server ready about 6 min after start). Qwen3.5-9B passed at 02:32 UTC (43.0 GB).
+  Qwen3.5-27B-GPTQ-Int4 FAILED: the chat server died during startup (chat GPU fraction 0.84).
+  The error was lost because every model's server log went to the same `logs/vllm/chat.log`, and
+  the 4B restart overwrote it. 27B is skipped in this launch, to be diagnosed when the GPU is free.
+- `qwen3.5-4b-r1` started 02:40 UTC (the partial r1 from the first launch was archived to
+  `failed_runs/`). Order: 4B x5, 35B-A3B x5, 9B x5, about 2.5 days.
+- Repetitions run in order 4B, 35B-A3B, 9B, 27B; expected about 4 days.
+
 ## Infrastructure issues and fixes
 
 | Date | Issue | Fix |
