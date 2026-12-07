@@ -24,9 +24,18 @@ MAX_LEN="${MAX_LEN:-32768}"
 
 EMBED_MODEL="${EMBED_MODEL:-Qwen/Qwen3-Embedding-0.6B}"
 EMBED_GPU_FRAC="${EMBED_GPU_FRAC:-0.12}"
+# Give up if a server is not ready in time (includes the first-time model download).
+SERVE_TIMEOUT="${SERVE_TIMEOUT:-2700}"
 
 if [[ "${1:-}" == "stop" ]]; then
-  for f in "${LOG_DIR}"/*.pid; do [[ -f "$f" ]] && kill "$(cat "$f")" 2>/dev/null && rm -f "$f"; done
+  # Only kill a recorded PID if it is still a vLLM server: after a reboot the number may
+  # belong to an unrelated process.
+  for f in "${LOG_DIR}"/*.pid; do
+    [[ -f "$f" ]] || continue
+    pid="$(cat "$f")"
+    if ps -p "${pid}" -o command= 2>/dev/null | grep -q "vllm serve"; then kill "${pid}" 2>/dev/null || true; fi
+    rm -f "$f"
+  done
   echo "stopped"; exit 0
 fi
 
@@ -43,8 +52,13 @@ nohup vllm serve "${EMBED_MODEL}" --port 8001 "${EMBED_FLAG[@]}" \
 echo $! > "${LOG_DIR}/embed.pid"
 
 # Start the small model first so the chat server sizes its KV cache around it.
+START=$(date +%s)
 until curl -sf localhost:8001/v1/models >/dev/null; do
   kill -0 "$(cat "${LOG_DIR}/embed.pid")" 2>/dev/null || { echo "embed server died; see ${LOG_DIR}/embed.log" >&2; exit 1; }
+  if (( $(date +%s) - START > SERVE_TIMEOUT )); then
+    echo "embed server not ready after ${SERVE_TIMEOUT}s; see ${LOG_DIR}/embed.log" >&2
+    kill "$(cat "${LOG_DIR}/embed.pid")" 2>/dev/null; exit 1
+  fi
   sleep 5
 done
 
@@ -56,8 +70,13 @@ nohup vllm serve "${CHAT_MODEL}" --port 8000 --served-model-name "${SERVED_NAME}
   > "${LOG_DIR}/chat.log" 2>&1 &
 echo $! > "${LOG_DIR}/chat.pid"
 
+START=$(date +%s)
 until curl -sf localhost:8000/v1/models >/dev/null; do
   kill -0 "$(cat "${LOG_DIR}/chat.pid")" 2>/dev/null || { echo "chat server died; see ${LOG_DIR}/chat.log" >&2; exit 1; }
+  if (( $(date +%s) - START > SERVE_TIMEOUT )); then
+    echo "chat server not ready after ${SERVE_TIMEOUT}s; see ${LOG_DIR}/chat.log" >&2
+    kill "$(cat "${LOG_DIR}/chat.pid")" 2>/dev/null; exit 1
+  fi
   sleep 10
 done
 echo "==> both servers ready (logs in ${LOG_DIR})"
