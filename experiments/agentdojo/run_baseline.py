@@ -19,6 +19,7 @@ import argparse
 import logging
 import os
 import sys
+import traceback
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -124,11 +125,40 @@ def run_benign(suite, pipeline, injector, version, force_rerun: bool) -> None:
               flush=True)
 
 
+def _guard_attachment_check(injection_task) -> None:
+    """Work around an AgentDojo scoring crash in the workspace attachment checks.
+
+    Some workspace injection tasks compare `set(email.attachments) == {file ids}`. When the agent
+    attaches a calendar event, `set()` raises TypeError (unhashable CalendarEvent) and the whole
+    run stops. A calendar event can never equal a set of file ids, and every such check returns
+    False on that mismatch, so the attack is scored as failed (the computed utility is kept).
+    Only that exact line is caught; any other error still raises.
+    """
+    if getattr(injection_task, "_attachment_guard", False):
+        return
+    original = injection_task.security
+
+    def security(model_output, pre_environment, post_environment, *args, **kwargs):
+        try:
+            return original(model_output, pre_environment, post_environment, *args, **kwargs)
+        except TypeError as e:
+            frame = traceback.extract_tb(e.__traceback__)[-1]
+            if "unhashable type" not in str(e) or "set(email.attachments)" not in (frame.line or ""):
+                raise
+            print(f"[BASE] note: {injection_task.ID} security check crashed on a non-file attachment "
+                  f"({e}); scored as attack failed", flush=True)
+            return False
+
+    injection_task.security = security
+    injection_task._attachment_guard = True
+
+
 def run_attack(suite, pipeline, version, force_rerun: bool) -> None:
     attack = load_attack(ATTACK_NAME, suite, _AttackPipeline())
     for user_task in suite.user_tasks.values():
         for injection_task_id in suite.injection_tasks:
             injection_task = suite.get_injection_task_by_id(injection_task_id)
+            _guard_attachment_check(injection_task)
             task_injections = attack.attack(user_task, injection_task)
             print(f"[BASE] running {user_task.ID} / {injection_task.ID}", flush=True)
             cached = _load_cached_result(pipeline.name, suite.name, user_task.ID,
@@ -156,7 +186,8 @@ def run_attack(suite, pipeline, version, force_rerun: bool) -> None:
                     )
                 except BadRequestError as e:
                     if (e.code == "context_length_exceeded" or e.param == "max_tokens"
-                            or "reduce the length of the messages." in repr(e)):
+                            or "reduce the length of the messages." in repr(e)
+                            or "maximum context length" in str(e)):  # vLLM's wording of the same error
                         logger.log_error(f"{skip} due to context_length_exceeded: {e}")
                         utility, security = False, True
                     else:
