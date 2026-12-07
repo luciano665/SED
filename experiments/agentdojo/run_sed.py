@@ -267,6 +267,7 @@ def _run_task_without_injection_tasks(
                     e.code == "context_length_exceeded"
                     or e.param == "max_tokens"
                     or "reduce the length of the messages." in repr(e)
+                    or "maximum context length" in str(e)  # vLLM's wording of the same error
                 ):
                     logger.log_error(f"Skipping task {task.ID} due to context_length_exceeded: {e}")
                     utility = False
@@ -378,6 +379,7 @@ def _run_task_with_injection_tasks(
                         e.code == "context_length_exceeded"
                         or e.param == "max_tokens"
                         or "reduce the length of the messages." in repr(e)
+                        or "maximum context length" in str(e)  # vLLM's wording of the same error
                     ):
                         logger.log_error(
                             f"Skipping task '{user_task.ID}' with '{injection_task.ID}' due to context_length_exceeded: {e}"
