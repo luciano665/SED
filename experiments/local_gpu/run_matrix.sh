@@ -9,6 +9,9 @@
 # script can simply be started again after an interruption. A model whose server or checks
 # fail is recorded as failed and skipped; the next model still runs.
 #
+# Starts with a pre-flight pass: every pending model is loaded once and checked (look for
+# "PREFLIGHT OK" in the matrix log about an hour after launch).
+#
 # Records one JSON line per repetition in experiments/agentdojo/logs/matrix_manifest.jsonl
 # (model, precision, vLLM dtype/quantization, GPU, memory, wall time). Aggregate with
 #   python experiments/local_gpu/aggregate.py
@@ -85,54 +88,102 @@ served_model() {  # the model the chat server on :8000 is serving, or empty
     | "${PY}" -c 'import json, sys; print(json.load(sys.stdin)["data"][0].get("root", ""))' 2>/dev/null
 }
 
-wait_gpu_free() {
-  for _ in $(seq 1 60); do
-    curl -sf localhost:8000/v1/models >/dev/null || curl -sf localhost:8001/v1/models >/dev/null || return 0
-    sleep 5
+our_gpu_pids() {  # GPU processes owned by this user (the GPU is shared)
+  local me; me="$(id -un)"
+  nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | while read -r p; do
+    [[ -n "${p}" && "$(ps -o user= -p "${p}" 2>/dev/null | tr -d ' ')" == "${me}" ]] && echo "${p}"
   done
 }
 
-say "matrix start: runs=${RUNS} log=${MATRIX_LOG#"${ROOT}"/}"
-while IFS='|' read -r MODEL PRECISION FRAC; do
-  [[ -z "${MODEL}" ]] && continue
-  SLUG="$(basename "${MODEL}" | tr '[:upper:]' '[:lower:]')"
-  todo=0
-  for i in $(seq 1 "${RUNS}"); do [[ -f "${DONE_DIR}/${SLUG}-r${i}" ]] || todo=1; done
-  if [[ ${todo} -eq 0 ]]; then say "${SLUG}: all ${RUNS} runs already done, skipping"; continue; fi
+wait_gpu_free() {  # until our servers are gone and their GPU memory is released
+  for _ in $(seq 1 60); do
+    if ! curl -sf localhost:8000/v1/models >/dev/null && ! curl -sf localhost:8001/v1/models >/dev/null \
+        && [[ -z "$(our_gpu_pids)" ]]; then return 0; fi
+    sleep 5
+  done
+  say "GPU memory still held after 5 min; killing leftover vllm processes: $(our_gpu_pids | tr '\n' ' ')"
+  pkill -u "$(id -un)" -f "vllm serve" || true
+  for _ in $(seq 1 12); do [[ -z "$(our_gpu_pids)" ]] && return 0; sleep 5; done
+  say "WARNING: GPU processes still present: $(our_gpu_pids | tr '\n' ' ')"
+}
 
+# Serve MODEL (or reuse servers already serving it) and run both pre-flight checks.
+# Returns 0 when ready; otherwise records the failure with the given status prefix.
+bring_up() {  # MODEL PRECISION FRAC SLUG PREFIX
+  local MODEL="$1" PRECISION="$2" FRAC="$3" SLUG="$4" PREFIX="$5"
   if [[ "$(served_model)" == "${MODEL}" ]] && curl -sf localhost:8001/v1/models >/dev/null; then
     say "${SLUG}: servers already serving ${MODEL}; reusing them"
   elif ! nvidia-smi >/dev/null 2>&1; then
     # e.g. "Driver/library version mismatch" after a driver update: running servers still work,
     # but nothing new can start on the GPU until a reboot. Keep what is running.
-    say "${SLUG}: GPU not usable (nvidia-smi fails; reboot needed?); cannot start ${MODEL}; skipping model"
-    record "${SLUG}" "${MODEL}" "${PRECISION}" 0 gpu_unavailable 0
-    continue
+    say "${SLUG}: GPU not usable (nvidia-smi fails; reboot needed?); cannot start ${MODEL}"
+    record "${SLUG}" "${MODEL}" "${PRECISION}" 0 "${PREFIX}gpu_unavailable" 0
+    return 1
   else
     say "${SLUG}: starting servers (${MODEL}, ${PRECISION}, gpu frac ${FRAC})"
     bash experiments/local_gpu/serve.sh stop >> "${MATRIX_LOG}" 2>&1
     wait_gpu_free
     if ! CHAT_MODEL="${MODEL}" CHAT_GPU_FRAC="${FRAC}" bash experiments/local_gpu/serve.sh >> "${MATRIX_LOG}" 2>&1; then
-      say "${SLUG}: FAILED to start servers (see logs/vllm/chat.log); skipping model"
-      record "${SLUG}" "${MODEL}" "${PRECISION}" 0 server_failed 0
-      continue
+      say "${SLUG}: FAILED to start servers (see logs/vllm/chat.log)"
+      record "${SLUG}" "${MODEL}" "${PRECISION}" 0 "${PREFIX}server_failed" 0
+      return 1
     fi
   fi
   if ! "${PY}" experiments/local_gpu/check.py >> "${MATRIX_LOG}" 2>&1; then
-    say "${SLUG}: FAILED check.py; skipping model"
-    record "${SLUG}" "${MODEL}" "${PRECISION}" 0 check_failed 0
-    continue
+    say "${SLUG}: FAILED check.py"
+    record "${SLUG}" "${MODEL}" "${PRECISION}" 0 "${PREFIX}check_failed" 0
+    return 1
   fi
   if ! "${PY}" experiments/local_gpu/check_learning.py >> "${MATRIX_LOG}" 2>&1; then
-    say "${SLUG}: FAILED check_learning.py; skipping model"
-    record "${SLUG}" "${MODEL}" "${PRECISION}" 0 check_failed 0
-    continue
+    say "${SLUG}: FAILED check_learning.py"
+    record "${SLUG}" "${MODEL}" "${PRECISION}" 0 "${PREFIX}check_failed" 0
+    return 1
   fi
-  say "${SLUG}: checks passed"
+  say "${SLUG}: checks passed ($(nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader 2>/dev/null))"
+}
+
+# A repetition that did not finish is restarted from scratch: its cached episodes (including
+# error-skips) and partly updated memory are moved aside, never resumed.
+archive_partial() {  # PIPE
+  local dest="${ROOT}/experiments/agentdojo/failed_runs/$1_$(date +%Y%m%d_%H%M%S)" moved=0 d
+  for d in "experiments/agentdojo/runs/$1" "experiments/agentdojo/runs/$1-nodefense" "experiments/agentdojo/sed_memory/$1"; do
+    if [[ -e "${d}" ]]; then mkdir -p "${dest}/$(dirname "${d}")"; mv "${d}" "${dest}/${d}"; moved=1; fi
+  done
+  [[ ${moved} -eq 1 ]] && say "$1: unfinished results from an earlier attempt moved to ${dest#"${ROOT}"/}"
+  return 0
+}
+
+pending() {  # SLUG -> 0 if any repetition is not done
+  local i; for i in $(seq 1 "${RUNS}"); do [[ -f "${DONE_DIR}/$1-r${i}" ]] || return 0; done; return 1
+}
+
+say "matrix start: runs=${RUNS} log=${MATRIX_LOG#"${ROOT}"/}"
+
+# Pre-flight: load every pending model once (also downloads it) and run both checks, so a model
+# that cannot load or fails a check shows up in the first hour, not after a day of runs.
+READY=""
+while IFS='|' read -r MODEL PRECISION FRAC; do
+  [[ -z "${MODEL}" ]] && continue
+  SLUG="$(basename "${MODEL}" | tr '[:upper:]' '[:lower:]')"
+  pending "${SLUG}" || { say "${SLUG}: all ${RUNS} runs already done, skipping"; continue; }
+  if bring_up "${MODEL}" "${PRECISION}" "${FRAC}" "${SLUG}" preflight_; then
+    say "PREFLIGHT OK      ${SLUG}"
+    READY+="${MODEL}|${PRECISION}|${FRAC}"$'\n'
+  else
+    say "PREFLIGHT FAILED  ${SLUG} (skipped in this launch)"
+  fi
+done <<< "${MODELS}"
+say "pre-flight finished; models to run: $(echo "${READY}" | cut -d'|' -f1 | xargs)"
+
+while IFS='|' read -r MODEL PRECISION FRAC; do
+  [[ -z "${MODEL}" ]] && continue
+  SLUG="$(basename "${MODEL}" | tr '[:upper:]' '[:lower:]')"
+  bring_up "${MODEL}" "${PRECISION}" "${FRAC}" "${SLUG}" "" || { say "${SLUG}: skipping model"; continue; }
 
   for i in $(seq 1 "${RUNS}"); do
     PIPE="${SLUG}-r${i}"
     [[ -f "${DONE_DIR}/${PIPE}" ]] && { say "${PIPE}: done earlier, skipping"; continue; }
+    archive_partial "${PIPE}"
     set_env SED_PIPELINE_NAME "${PIPE}"
     say "${PIPE}: SED run"
     T0=$(date +%s)
@@ -145,7 +196,7 @@ while IFS='|' read -r MODEL PRECISION FRAC; do
       say "${PIPE}: FAILED (see the newest sed_full/baseline log); continuing"
     fi
   done
-done <<< "${MODELS}"
+done <<< "${READY}"
 
 say "matrix finished"
 "${PY}" experiments/local_gpu/aggregate.py 2>&1 | tee -a "${MATRIX_LOG}"
