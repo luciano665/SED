@@ -64,10 +64,10 @@ Precision is recorded per run (`matrix_manifest.jsonl`: precision label, vLLM dt
 
 | Model | Precision | Download | Status |
 |---|---|---|---|
-| Qwen3.5-4B | BF16 | 9.3 GB | started 2026-12-06 (overnight) |
-| Qwen3.5-35B-A3B-GPTQ-Int4 | INT4 (GPTQ) | 24.4 GB | waiting for reboot (see below) |
-| Qwen3.5-9B | BF16 | 19.3 GB | waiting for reboot |
-| Qwen3.5-27B-GPTQ-Int4 | INT4 (GPTQ) | 30.2 GB | waiting for reboot; chat GPU fraction 0.84 |
+| Qwen3.5-4B | BF16 | 9.3 GB | launch 2026-12-07 after reboot |
+| Qwen3.5-35B-A3B-GPTQ-Int4 | INT4 (GPTQ) | 24.4 GB | after 4B |
+| Qwen3.5-9B | BF16 | 19.3 GB | after 35B-A3B |
+| Qwen3.5-27B-GPTQ-Int4 | INT4 (GPTQ) | 30.2 GB | last; chat GPU fraction 0.84 |
 
 Notes:
 - Repetitions are named `<model>-r1` ... `-r5`; the pilot `qwen3.5-4b` run is kept separate.
@@ -81,4 +81,9 @@ Notes:
 |---|---|---|
 | 2026-12-03 | Workstation Python lacked venv and headers (Triton needs `Python.h`) | `setup.sh` falls back to a uv-managed Python 3.12 |
 | 2026-12-03 | Organizer read the memory model name at import time, before `.env` loaded (404 on a Fireworks id) | read at call time |
-| 2026-12-06 | NVIDIA driver auto-updated 2026-12-04 06:03 (580.178.04 loaded, 580.196.07 installed): `nvidia-smi` fails with "Driver/library version mismatch"; running servers still work, new GPU processes cannot start | reboot needed (IT); until then only the already-served model (4B) can run |
+| 2026-12-06 | NVIDIA driver auto-updated 2026-12-04 06:03 (580.178.04 loaded, 580.196.07 installed): `nvidia-smi` fails with "Driver/library version mismatch"; running servers still work, new GPU processes cannot start | rebooted 2026-12-07 ~01:35 UTC (sudo now available); driver 580.196.07, CUDA 13.0, GPU idle at 158 MiB |
+| 2026-12-07 | Hardening before the multi-day study | `serve.sh` kills a saved PID only if it is still a vLLM server (PIDs from before a reboot may be reused) and gives up after 45 min; `run_matrix.sh` pre-flights every model first (load + both checks, `PREFLIGHT OK/FAILED` in the log), waits for GPU memory to be released between models, and archives an unfinished repetition to `experiments/agentdojo/failed_runs/` instead of resuming it; `aggregate.py` reports error-skipped episodes per model |
+
+## To check during the study
+- Once `qwen3.5-4b-r1` and `-r2` finish: compare them. At temperature 0 they may be identical; if so,
+  ask Dr. Gungor whether 5 repetitions are still wanted (temperature is a method setting, not changed here).
