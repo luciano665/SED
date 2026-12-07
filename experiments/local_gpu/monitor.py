@@ -206,15 +206,75 @@ def gpu_stats() -> dict | None:
         return None
 
 
-def run_alive() -> bool:
+def proc_alive(*names: bytes) -> bool:
     for p in Path("/proc").glob("[0-9]*/cmdline"):
         try:
             cmd = p.read_bytes()
         except OSError:
             continue
-        if b"run_full_sed.py" in cmd or b"run_sed.py" in cmd or b"run_baseline.py" in cmd:
+        if any(n in cmd for n in names):
             return True
     return False
+
+
+def run_alive() -> bool:
+    return proc_alive(b"run_full_sed.py", b"run_sed.py", b"run_baseline.py")
+
+
+STAMP_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (.*)$")
+
+
+def parse_matrix() -> dict | None:
+    """State of the model-size study from the newest run_matrix.sh log, done markers and manifest."""
+    logs = sorted(LOG_DIR.glob("matrix_2*.log"), key=lambda p: p.stat().st_mtime)
+    if not logs:
+        return None
+    m = {"log": logs[-1], "runs": 5, "preflight": OrderedDict(), "to_run": [], "last": "", "last_t": None,
+         "current": None, "alive": proc_alive(b"run_matrix.sh")}
+    for raw in logs[-1].read_text(encoding="utf-8", errors="replace").splitlines():
+        hit = STAMP_LINE.match(raw)
+        if not hit:
+            continue
+        t, msg = hit.groups()
+        m["last"], m["last_t"] = msg, t
+        if r := re.search(r"matrix start: runs=(\d+)", msg):
+            m["runs"] = int(r.group(1))
+        elif r := re.match(r"PREFLIGHT (OK|FAILED)\s+(\S+)", msg):
+            m["preflight"][r.group(2)] = r.group(1) == "OK"
+        elif msg.startswith("pre-flight finished; models to run:"):
+            m["to_run"] = [x.split("/")[-1].lower() for x in msg.split(":", 1)[1].split()]
+        elif r := re.match(r"(\S+?)(?:-r\d+)?: ", msg):
+            m["current"] = r.group(1)
+    done_dir = LOG_DIR / "matrix_done"
+    m["done"] = {d.name for d in done_dir.iterdir()} if done_dir.exists() else set()
+    m["secs"] = [r["seconds"] for r in read_jsonl(LOG_DIR / "matrix_manifest.jsonl") if r.get("status") == "done"]
+    return m
+
+
+def study_line(m: dict) -> Text:
+    t = Text()
+    t.append("▶ study: ", style="magenta")
+    models = m["to_run"] or list(m["preflight"])
+    if not m["to_run"]:
+        t.append(f"pre-flight {len(m['preflight'])} checked", style="bold magenta")
+    else:
+        cur = m["current"] if m["current"] in models else None
+        idx = models.index(cur) + 1 if cur else 0
+        done_cur = sum(1 for d in m["done"] if cur and d.startswith(cur + "-r"))
+        t.append(f"model {idx}/{len(models)} {cur or '?'}", style="bold magenta")
+        t.append(f" · run {min(done_cur + 1, m['runs'])}/{m['runs']}", style="bold magenta")
+    total = len(models) * m["runs"]
+    done = sum(1 for d in m["done"] if any(d.startswith(x + "-r") for x in models))
+    t.append(f"   runs done {done}/{total}", style="magenta")
+    if m["secs"]:
+        avg = sum(m["secs"]) / len(m["secs"])
+        t.append(f"   avg {fmt_dur(avg)}/run", style="dim")
+        t.append(f"   ETA ≥ {fmt_dur(avg * (total - done))}", style="dim")
+    failed = [k for k, ok in m["preflight"].items() if not ok]
+    if failed:
+        t.append(f"   ✗ pre-flight: {', '.join(f.replace('qwen3.5-', '') for f in failed)}", style="red")
+    t.append(f"\n  last: {m['last_t'] or ''}  {m['last']}", style="dim")
+    return t
 
 
 # ─── rendering helpers ────────────────────────────────────────────────────────
@@ -259,7 +319,13 @@ class State:
 def header(s: dict, pipeline: str, alive: bool) -> Panel:
     started = parse_started(s["started"])
     elapsed = fmt_dur(time.time() - started) if started else "?"
-    status = Text(" ● RUNNING ", style="bold black on green") if alive else Text(" ■ STOPPED ", style="bold white on red")
+    m = parse_matrix()
+    if alive:
+        status = Text(" ● RUNNING ", style="bold black on green")
+    elif m and m["alive"]:
+        status = Text(" ◐ STUDY: SWITCHING / CHECKING ", style="bold black on yellow")
+    else:
+        status = Text(" ■ STOPPED ", style="bold white on red")
     t = Text.assemble((f"{s['mode']} · AgentDojo ", "bold cyan"), ("· local GPU  ", "cyan"), status,
                       ("   pipeline ", "dim"), (pipeline, "bold"),
                       ("   model ", "dim"), (served_model(), "bold"),
@@ -272,7 +338,8 @@ def header(s: dict, pipeline: str, alive: bool) -> Panel:
         sub.append(f"{su} / {u} / {i}", style="bold yellow")
     else:
         sub.append("▶ idle between episodes", style="dim")
-    return Panel(Group(t, sub), box=box.HEAVY, border_style="cyan", padding=(0, 1))
+    parts = [t, sub] + ([study_line(m)] if m else [])
+    return Panel(Group(*parts), box=box.HEAVY, border_style="cyan", padding=(0, 1))
 
 
 def progress_panel(s: dict, pipeline: str) -> Panel:
@@ -420,7 +487,7 @@ def build(log: Path, st: State) -> Layout:
     s = parse_log(log)
     pipeline = s["pipeline"] or env_value("SED_PIPELINE_NAME", "local")
     lay = Layout()
-    lay.split_column(Layout(header(s, pipeline, run_alive()), size=4), Layout(name="body"),
+    lay.split_column(Layout(header(s, pipeline, run_alive()), size=6), Layout(name="body"),
                      Layout(problems_panel(s), size=8),
                      Layout(Text(f" log: {rel(log)}   ·   Ctrl-C exits the monitor only (the run keeps "
                                  f"going)   ·   monitor.py policies  |  monitor.py episode SUITE USER INJ", style="dim"),
