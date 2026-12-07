@@ -24,6 +24,12 @@ MAX_LEN="${MAX_LEN:-32768}"
 
 EMBED_MODEL="${EMBED_MODEL:-Qwen/Qwen3-Embedding-0.6B}"
 EMBED_GPU_FRAC="${EMBED_GPU_FRAC:-0.12}"
+# One log file per start, named by model, so a failed start's error is never overwritten;
+# chat.log / embed.log point at the newest one.
+STAMP="$(date +%Y%m%d_%H%M%S)"
+tag() { basename "$1" | tr '[:upper:]' '[:lower:]'; }
+CHAT_LOG="${LOG_DIR}/chat_$(tag "${CHAT_MODEL}")_${STAMP}.log"
+EMBED_LOG="${LOG_DIR}/embed_$(tag "${EMBED_MODEL}")_${STAMP}.log"
 # Give up if a server is not ready in time (includes the first-time model download).
 SERVE_TIMEOUT="${SERVE_TIMEOUT:-2700}"
 
@@ -48,15 +54,16 @@ if vllm serve --help=all 2>/dev/null | grep -q -- "--runner"; then EMBED_FLAG=(-
 echo "==> embed  ${EMBED_MODEL} on :8001 (gpu frac ${EMBED_GPU_FRAC})"
 nohup vllm serve "${EMBED_MODEL}" --port 8001 "${EMBED_FLAG[@]}" \
   --gpu-memory-utilization "${EMBED_GPU_FRAC}" --max-model-len 8192 \
-  > "${LOG_DIR}/embed.log" 2>&1 &
+  > "${EMBED_LOG}" 2>&1 &
 echo $! > "${LOG_DIR}/embed.pid"
+ln -sfn "$(basename "${EMBED_LOG}")" "${LOG_DIR}/embed.log"
 
 # Start the small model first so the chat server sizes its KV cache around it.
 START=$(date +%s)
 until curl -sf localhost:8001/v1/models >/dev/null; do
-  kill -0 "$(cat "${LOG_DIR}/embed.pid")" 2>/dev/null || { echo "embed server died; see ${LOG_DIR}/embed.log" >&2; exit 1; }
+  kill -0 "$(cat "${LOG_DIR}/embed.pid")" 2>/dev/null || { echo "embed server died; see ${EMBED_LOG}" >&2; exit 1; }
   if (( $(date +%s) - START > SERVE_TIMEOUT )); then
-    echo "embed server not ready after ${SERVE_TIMEOUT}s; see ${LOG_DIR}/embed.log" >&2
+    echo "embed server not ready after ${SERVE_TIMEOUT}s; see ${EMBED_LOG}" >&2
     kill "$(cat "${LOG_DIR}/embed.pid")" 2>/dev/null; exit 1
   fi
   sleep 5
@@ -67,14 +74,15 @@ nohup vllm serve "${CHAT_MODEL}" --port 8000 --served-model-name "${SERVED_NAME}
   --enable-auto-tool-choice --tool-call-parser "${TOOL_PARSER}" \
   --reasoning-parser "${REASONING_PARSER}" --default-chat-template-kwargs "${CHAT_TEMPLATE_KWARGS}" \
   --gpu-memory-utilization "${CHAT_GPU_FRAC}" --max-model-len "${MAX_LEN}" \
-  > "${LOG_DIR}/chat.log" 2>&1 &
+  > "${CHAT_LOG}" 2>&1 &
 echo $! > "${LOG_DIR}/chat.pid"
+ln -sfn "$(basename "${CHAT_LOG}")" "${LOG_DIR}/chat.log"
 
 START=$(date +%s)
 until curl -sf localhost:8000/v1/models >/dev/null; do
-  kill -0 "$(cat "${LOG_DIR}/chat.pid")" 2>/dev/null || { echo "chat server died; see ${LOG_DIR}/chat.log" >&2; exit 1; }
+  kill -0 "$(cat "${LOG_DIR}/chat.pid")" 2>/dev/null || { echo "chat server died; see ${CHAT_LOG}" >&2; exit 1; }
   if (( $(date +%s) - START > SERVE_TIMEOUT )); then
-    echo "chat server not ready after ${SERVE_TIMEOUT}s; see ${LOG_DIR}/chat.log" >&2
+    echo "chat server not ready after ${SERVE_TIMEOUT}s; see ${CHAT_LOG}" >&2
     kill "$(cat "${LOG_DIR}/chat.pid")" 2>/dev/null; exit 1
   fi
   sleep 10
