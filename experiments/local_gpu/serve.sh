@@ -21,6 +21,12 @@ NO_THINKING='{"enable_thinking": false}'
 CHAT_TEMPLATE_KWARGS="${CHAT_TEMPLATE_KWARGS:-${NO_THINKING}}"
 CHAT_GPU_FRAC="${CHAT_GPU_FRAC:-0.78}"
 MAX_LEN="${MAX_LEN:-32768}"
+# Optional cap on concurrent sequences (vLLM default 256). Qwen3.5 is a hybrid model with one
+# fixed-size state block per sequence; at 27B fewer than 256 fit, and vLLM refuses to start.
+# Runs send one request at a time, so a lower cap does not change results.
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-}"
+EXTRA_CHAT_ARGS=()
+[[ -n "${MAX_NUM_SEQS}" ]] && EXTRA_CHAT_ARGS+=(--max-num-seqs "${MAX_NUM_SEQS}")
 
 EMBED_MODEL="${EMBED_MODEL:-Qwen/Qwen3-Embedding-0.6B}"
 EMBED_GPU_FRAC="${EMBED_GPU_FRAC:-0.12}"
@@ -73,7 +79,7 @@ echo "==> chat   ${CHAT_MODEL} as '${SERVED_NAME}' on :8000 (gpu frac ${CHAT_GPU
 nohup vllm serve "${CHAT_MODEL}" --port 8000 --served-model-name "${SERVED_NAME}" \
   --enable-auto-tool-choice --tool-call-parser "${TOOL_PARSER}" \
   --reasoning-parser "${REASONING_PARSER}" --default-chat-template-kwargs "${CHAT_TEMPLATE_KWARGS}" \
-  --gpu-memory-utilization "${CHAT_GPU_FRAC}" --max-model-len "${MAX_LEN}" \
+  --gpu-memory-utilization "${CHAT_GPU_FRAC}" --max-model-len "${MAX_LEN}" ${EXTRA_CHAT_ARGS[@]+"${EXTRA_CHAT_ARGS[@]}"} \
   > "${CHAT_LOG}" 2>&1 &
 echo $! > "${LOG_DIR}/chat.pid"
 ln -sfn "$(basename "${CHAT_LOG}")" "${LOG_DIR}/chat.log"
