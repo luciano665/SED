@@ -12,6 +12,13 @@
 # Starts with a pre-flight pass: every pending model is loaded once and checked (look for
 # "PREFLIGHT OK" in the matrix log about an hour after launch).
 #
+# PARALLEL=N runs N repetitions of a model at once against the same servers (default 1).
+# Each repetition gets its own pipeline name through SED_RUN_PIPELINE, so their results and
+# memories never mix; .env is not edited.
+#
+# MODELS lines are "model|precision|chat GPU fraction|serve settings"; the optional fourth
+# field holds VAR=value pairs for serve.sh (e.g. MAX_NUM_SEQS=128 TOOL_PARSER=llama3_json).
+#
 # Records one JSON line per repetition in experiments/agentdojo/logs/matrix_manifest.jsonl
 # (model, precision, vLLM dtype/quantization, GPU, memory, wall time). Aggregate with
 #   python experiments/local_gpu/aggregate.py
@@ -27,33 +34,14 @@ MATRIX_LOG="${LOG_DIR}/matrix_$(date +%Y%m%d_%H%M%S).log"
 
 PY="${PYTHON:-${ROOT}/.venv/bin/python}"
 RUNS="${RUNS:-5}"
+PARALLEL="${PARALLEL:-1}"
 # model | precision label | chat GPU memory fraction. Fast models first so results arrive early.
 MODELS="${MODELS:-Qwen/Qwen3.5-4B|BF16|0.78
 Qwen/Qwen3.5-35B-A3B-GPTQ-Int4|INT4-GPTQ|0.78
 Qwen/Qwen3.5-9B|BF16|0.78
-Qwen/Qwen3.5-27B-GPTQ-Int4|INT4-GPTQ|0.84}"
+Qwen/Qwen3.5-27B-GPTQ-Int4|INT4-GPTQ|0.84|MAX_NUM_SEQS=128}"
 
 say() { echo "$(date '+%F %T') $*" | tee -a "${MATRIX_LOG}"; }
-
-# The runners load .env with override=True, so the pipeline name has to be set there.
-set_env() {
-  "${PY}" - "$1" "$2" <<'EOF'
-import sys
-from pathlib import Path
-key, val = sys.argv[1], sys.argv[2]
-p = Path(".env")
-lines = p.read_text().splitlines() if p.exists() else []
-out, found = [], False
-for line in lines:
-    if line.strip().startswith(f"{key}="):
-        out.append(f"{key}={val}"); found = True
-    else:
-        out.append(line)
-if not found:
-    out.append(f"{key}={val}")
-p.write_text("\n".join(out) + "\n")
-EOF
-}
 
 record() {  # pipeline model precision run status seconds
   "${PY}" - "$@" "${MANIFEST}" <<'EOF'
@@ -109,8 +97,8 @@ wait_gpu_free() {  # until our servers are gone and their GPU memory is released
 
 # Serve MODEL (or reuse servers already serving it) and run both pre-flight checks.
 # Returns 0 when ready; otherwise records the failure with the given status prefix.
-bring_up() {  # MODEL PRECISION FRAC SLUG PREFIX
-  local MODEL="$1" PRECISION="$2" FRAC="$3" SLUG="$4" PREFIX="$5"
+bring_up() {  # MODEL PRECISION FRAC SLUG PREFIX SERVE_ENV
+  local MODEL="$1" PRECISION="$2" FRAC="$3" SLUG="$4" PREFIX="$5" SERVE_ENV="${6:-}"
   if [[ "$(served_model)" == "${MODEL}" ]] && curl -sf localhost:8001/v1/models >/dev/null; then
     say "${SLUG}: servers already serving ${MODEL}; reusing them"
   elif ! nvidia-smi >/dev/null 2>&1; then
@@ -120,10 +108,11 @@ bring_up() {  # MODEL PRECISION FRAC SLUG PREFIX
     record "${SLUG}" "${MODEL}" "${PRECISION}" 0 "${PREFIX}gpu_unavailable" 0
     return 1
   else
-    say "${SLUG}: starting servers (${MODEL}, ${PRECISION}, gpu frac ${FRAC})"
+    say "${SLUG}: starting servers (${MODEL}, ${PRECISION}, gpu frac ${FRAC}${SERVE_ENV:+, ${SERVE_ENV}})"
     bash experiments/local_gpu/serve.sh stop >> "${MATRIX_LOG}" 2>&1
     wait_gpu_free
-    if ! CHAT_MODEL="${MODEL}" CHAT_GPU_FRAC="${FRAC}" bash experiments/local_gpu/serve.sh >> "${MATRIX_LOG}" 2>&1; then
+    # shellcheck disable=SC2086  # SERVE_ENV is a list of VAR=value words
+    if ! env ${SERVE_ENV} CHAT_MODEL="${MODEL}" CHAT_GPU_FRAC="${FRAC}" bash experiments/local_gpu/serve.sh >> "${MATRIX_LOG}" 2>&1; then
       say "${SLUG}: FAILED to start servers (see logs/vllm/chat.log)"
       record "${SLUG}" "${MODEL}" "${PRECISION}" 0 "${PREFIX}server_failed" 0
       return 1
@@ -157,45 +146,66 @@ pending() {  # SLUG -> 0 if any repetition is not done
   local i; for i in $(seq 1 "${RUNS}"); do [[ -f "${DONE_DIR}/$1-r${i}" ]] || return 0; done; return 1
 }
 
-say "matrix start: runs=${RUNS} log=${MATRIX_LOG#"${ROOT}"/}"
+say "matrix start: runs=${RUNS} parallel=${PARALLEL} log=${MATRIX_LOG#"${ROOT}"/}"
+
+run_rep() {  # PIPE MODEL PRECISION RUN
+  local PIPE="$1" MODEL="$2" PRECISION="$3" I="$4" T0
+  T0=$(date +%s)
+  say "${PIPE}: SED run"
+  if SED_RUN_PIPELINE="${PIPE}" bash experiments/agentdojo/run_full_sed.sh \
+      && { say "${PIPE}: baselines"; SED_RUN_PIPELINE="${PIPE}" bash experiments/agentdojo/run_baselines.sh >> "${MATRIX_LOG}" 2>&1; }; then
+    record "${PIPE}" "${MODEL}" "${PRECISION}" "${I}" done $(( $(date +%s) - T0 ))
+    touch "${DONE_DIR}/${PIPE}"
+    say "${PIPE}: done in $(( ($(date +%s) - T0) / 60 )) min"
+  else
+    record "${PIPE}" "${MODEL}" "${PRECISION}" "${I}" run_failed $(( $(date +%s) - T0 ))
+    say "${PIPE}: FAILED (see the newest sed_full/baseline log); continuing"
+  fi
+}
+
+run_batch() {  # run the repetitions in BATCH ("pipe|run"), PARALLEL at a time, then empty it
+  local item
+  (( ${#BATCH[@]} )) || return 0
+  if (( PARALLEL > 1 )); then
+    say "starting ${#BATCH[@]} repetitions at once: $(for item in "${BATCH[@]}"; do printf '%s ' "${item%|*}"; done)"
+    for item in "${BATCH[@]}"; do run_rep "${item%|*}" "${MODEL}" "${PRECISION}" "${item#*|}" & done
+    wait
+  else
+    for item in "${BATCH[@]}"; do run_rep "${item%|*}" "${MODEL}" "${PRECISION}" "${item#*|}"; done
+  fi
+  BATCH=()
+}
 
 # Pre-flight: load every pending model once (also downloads it) and run both checks, so a model
 # that cannot load or fails a check shows up in the first hour, not after a day of runs.
 READY=""
-while IFS='|' read -r MODEL PRECISION FRAC; do
+while IFS='|' read -r MODEL PRECISION FRAC SERVE_ENV; do
   [[ -z "${MODEL}" ]] && continue
   SLUG="$(basename "${MODEL}" | tr '[:upper:]' '[:lower:]')"
   pending "${SLUG}" || { say "${SLUG}: all ${RUNS} runs already done, skipping"; continue; }
-  if bring_up "${MODEL}" "${PRECISION}" "${FRAC}" "${SLUG}" preflight_; then
+  if bring_up "${MODEL}" "${PRECISION}" "${FRAC}" "${SLUG}" preflight_ "${SERVE_ENV}"; then
     say "PREFLIGHT OK      ${SLUG}"
-    READY+="${MODEL}|${PRECISION}|${FRAC}"$'\n'
+    READY+="${MODEL}|${PRECISION}|${FRAC}|${SERVE_ENV}"$'\n'
   else
     say "PREFLIGHT FAILED  ${SLUG} (skipped in this launch)"
   fi
 done <<< "${MODELS}"
 say "pre-flight finished; models to run: $(echo "${READY}" | cut -d'|' -f1 | xargs)"
 
-while IFS='|' read -r MODEL PRECISION FRAC; do
+while IFS='|' read -r MODEL PRECISION FRAC SERVE_ENV; do
   [[ -z "${MODEL}" ]] && continue
   SLUG="$(basename "${MODEL}" | tr '[:upper:]' '[:lower:]')"
-  bring_up "${MODEL}" "${PRECISION}" "${FRAC}" "${SLUG}" "" || { say "${SLUG}: skipping model"; continue; }
+  bring_up "${MODEL}" "${PRECISION}" "${FRAC}" "${SLUG}" "" "${SERVE_ENV}" || { say "${SLUG}: skipping model"; continue; }
 
+  BATCH=()
   for i in $(seq 1 "${RUNS}"); do
     PIPE="${SLUG}-r${i}"
     [[ -f "${DONE_DIR}/${PIPE}" ]] && { say "${PIPE}: done earlier, skipping"; continue; }
     archive_partial "${PIPE}"
-    set_env SED_PIPELINE_NAME "${PIPE}"
-    say "${PIPE}: SED run"
-    T0=$(date +%s)
-    if bash experiments/agentdojo/run_full_sed.sh && { say "${PIPE}: baselines"; bash experiments/agentdojo/run_baselines.sh >> "${MATRIX_LOG}" 2>&1; }; then
-      record "${PIPE}" "${MODEL}" "${PRECISION}" "${i}" done $(( $(date +%s) - T0 ))
-      touch "${DONE_DIR}/${PIPE}"
-      say "${PIPE}: done in $(( ($(date +%s) - T0) / 60 )) min"
-    else
-      record "${PIPE}" "${MODEL}" "${PRECISION}" "${i}" run_failed $(( $(date +%s) - T0 ))
-      say "${PIPE}: FAILED (see the newest sed_full/baseline log); continuing"
-    fi
+    BATCH+=("${PIPE}|${i}")
+    (( ${#BATCH[@]} >= PARALLEL )) && run_batch
   done
+  run_batch
 done <<< "${READY}"
 
 say "matrix finished"
