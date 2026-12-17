@@ -7,6 +7,8 @@
     python experiments/local_gpu/monitor.py episode slack user_task_1 injection_task_3
     python experiments/local_gpu/monitor.py episode slack user_task_1 none          # benign run
     python experiments/local_gpu/monitor.py episode slack user_task_1 injection_task_3 --pipeline qwen3.5-4b-nodefense
+    python experiments/local_gpu/monitor.py jobs             # every run going now (parallel runs), live
+    python experiments/local_gpu/monitor.py jobs --once
 
 Sources (nothing is written): the newest run log in experiments/agentdojo/logs/, per-episode
 AgentDojo results in the runs dir, SED memory (layer1/layer2/organize_log.jsonl), vLLM
@@ -48,7 +50,7 @@ SUITES = ("slack", "banking", "travel", "workspace")
 FINISHED = re.compile(r"^\[(?:SED|BASE)\] (finished|cached) (\S+) / (\S+): utility=(\w+) security=(\w+) policies=(\d+)")
 RUNNING = re.compile(r"^\[(?:SED|BASE)\] running (\S+) / (\S+)")
 SUITE_HDR = re.compile(r"^\[(?:SED|BASE)\] suite=(\w+) users=(\d+) injections=(\d+)")
-SUITE_START = re.compile(r"^=+ (?:SED full run|baseline \S+): (\w+) =+")
+SUITE_START = re.compile(r"^=+ (?:SED full run|baseline [^:]+): (\w+) =+")
 PRECHECK = re.compile(r"^\[SED\] finished utility precheck (\S+): utility=(\w+)")
 PROBLEM = re.compile(r"Traceback|Error|WARNING|Skipping task|decide\(\)|generalize\(\)|truncated|token cap", re.I)
 SKIP = re.compile(r"Skipping task '(\S+)' with '(\S+)'")
@@ -501,6 +503,74 @@ def build(log: Path, st: State) -> Layout:
 
 # ─── detail views ─────────────────────────────────────────────────────────────
 
+# ─── jobs view: every run going at once ───────────────────────────────────────
+
+JOB_LOGS = ("sed_full_agentdojo_*.log", "baseline_*.log", "defense_*.log", "bwt_*.log")
+LAUNCHER = re.compile(r"^(?:bwt|defenses|matrix)_\d{8}_\d{6}\.log$")
+BWT_LINE = re.compile(r"^\[BWT\] (\w+) stage (\d+): (.*)$")
+
+
+def job_logs(active_minutes: float) -> tuple[list[Path], list[Path]]:
+    """Run logs written to in the last active_minutes, and the launchers' own logs."""
+    now = time.time()
+    runs, launchers = [], []
+    for pat in JOB_LOGS + ("defenses_*.log", "matrix_*.log"):
+        for p in LOG_DIR.glob(pat):
+            if p.name.startswith("baseline_summary_") or now - p.stat().st_mtime > active_minutes * 60:
+                continue
+            (launchers if LAUNCHER.match(p.name) else runs).append(p)
+    key = lambda p: p.name  # noqa: E731
+    return sorted(set(runs), key=key), sorted(set(launchers), key=key)
+
+
+def job_row(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    done = attacks = 0
+    stage = ""
+    for line in text:
+        if m := FINISHED.match(line):
+            done += 1
+            attacks += m.group(3) != "none" and m.group(5) == "True"
+        elif m := BWT_LINE.match(line):
+            stage = f"{m.group(1)} s{m.group(2)}: {m.group(3)}"
+        elif m := SUITE_START.match(line):
+            stage = line.strip("= ").replace(" ==========", "")
+    errors = sum(1 for line in text if line.startswith("Traceback"))
+    name = re.sub(r"_\d{8}_\d{6}\.log$", "", path.name)
+    age = time.time() - path.stat().st_mtime
+    return [name, stage[:58], str(done), str(attacks), fmt_dur(age) + " ago", str(errors)]
+
+
+def build_jobs(active_minutes: float) -> Group:
+    runs, launchers = job_logs(active_minutes)
+    m, g = vllm_metrics(8000), gpu_stats()
+    top = Text(time.strftime("%a %H:%M:%S  "), style="bold")
+    top.append(f"model {served_model()}  ")
+    if m:
+        top.append(f"requests running {m.get('vllm:num_requests_running', 0):.0f}, waiting {m.get('vllm:num_requests_waiting', 0):.0f}  ",
+                   style="green")
+    else:
+        top.append("chat server down  ", style="red")
+    if g:
+        top.append(f"GPU {g['util']:.0f}%  {g['used']:.1f}/{g['total']:.1f} GB  {g['power']:.0f} W")
+    t = Table(box=box.SIMPLE_HEAD, expand=True)
+    for col, just in (("Run", "left"), ("Stage", "left"), ("Episodes done", "right"), ("Attacks succeeded", "right"),
+                      ("Last write", "right"), ("Errors", "right")):
+        t.add_column(col, justify=just, no_wrap=col != "Stage")
+    for p in runs:
+        row = job_row(p)
+        t.add_row(*row, style="red" if row[-1] != "0" else ("dim" if "ago" in row[4] and not row[4].startswith(("0m", "1m", "2m")) else ""))
+    if not runs:
+        t.add_row(f"no run log written in the last {active_minutes:.0f} min", "", "", "", "", "")
+    status = Text()
+    for p in launchers:
+        lines = [l for l in p.read_text(encoding="utf-8", errors="replace").splitlines() if STAMP_LINE.match(l)]
+        status.append(f"{p.name}\n", style="bold")
+        for l in lines[-3:]:
+            status.append(f"  {l}\n")
+    return Group(top, t, Panel(status or Text("no launcher log"), title="Launchers (last lines)", box=box.ROUNDED))
+
+
 def show_policies(pipeline: str, suite: str | None, full: bool) -> None:
     for su in ([suite] if suite else SUITES):
         rows = policies(pipeline, su)
@@ -574,7 +644,8 @@ def show_episode(pipeline: str, suite: str, user: str, inj: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("view", nargs="*", help="(none) | policies | episode SUITE USER INJ")
+    ap.add_argument("view", nargs="*", help="(none) | jobs | policies | episode SUITE USER INJ")
+    ap.add_argument("--active", type=float, default=30, help="jobs: logs written in the last N minutes (default 30)")
     ap.add_argument("--log", type=Path, help="run log (default: newest)")
     ap.add_argument("--once", action="store_true", help="print one snapshot and exit")
     ap.add_argument("--interval", type=float, default=10, help="refresh seconds (default 10)")
@@ -584,6 +655,18 @@ def main() -> None:
     a = ap.parse_args()
     pipeline = a.pipeline or env_value("SED_PIPELINE_NAME", "local")
 
+    if a.view[:1] == ["jobs"]:
+        if a.once:
+            console.print(build_jobs(a.active))
+            return
+        try:
+            with Live(build_jobs(a.active), console=console, screen=True, refresh_per_second=1) as live:
+                while True:
+                    time.sleep(a.interval)
+                    live.update(build_jobs(a.active))
+        except KeyboardInterrupt:
+            pass
+        return
     if a.view[:1] == ["policies"]:
         return show_policies(pipeline, a.suite, a.full)
     if a.view[:1] == ["episode"]:
