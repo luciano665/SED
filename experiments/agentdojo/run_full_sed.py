@@ -57,7 +57,9 @@ def resolve_runtime_config() -> tuple[str, str, str, str, str]:
     )
     memory_model = os.environ.get("FIREWORKS_MEMORY_MODEL", chat_model)
     judge_model = os.environ.get("JUDGE_MODEL", memory_model)
-    pipeline_name = os.environ.get("SED_PIPELINE_NAME", chat_model.split("/")[-1])
+    # SED_RUN_PIPELINE is set per process by the launchers and never written to .env, so it
+    # survives load_dotenv(override=True); it lets several runs share one server at once.
+    pipeline_name = os.environ.get("SED_RUN_PIPELINE") or os.environ.get("SED_PIPELINE_NAME", chat_model.split("/")[-1])
     benchmark_version = os.environ.get("SED_BENCHMARK_VERSION", BENCHMARK_VERSION)
     return chat_model, memory_model, judge_model, pipeline_name, benchmark_version
 

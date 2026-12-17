@@ -14,7 +14,8 @@ if [[ -f "${ROOT}/.env" ]]; then
 fi
 
 MODEL="${FIREWORKS_MODEL:-accounts/fireworks/models/deepseek-v4-flash-0731}"
-PIPELINE_NAME="${SED_PIPELINE_NAME:-${MODEL##*/}}"
+# SED_RUN_PIPELINE (set per process, never in .env) wins over .env, for runs in parallel.
+PIPELINE_NAME="${SED_RUN_PIPELINE:-${SED_PIPELINE_NAME:-${MODEL##*/}}}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 LOG_FILE="${LOG_DIR}/sed_full_agentdojo_${PIPELINE_NAME}_${STAMP}.log"
 
