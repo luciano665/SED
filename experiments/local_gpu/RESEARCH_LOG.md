@@ -213,8 +213,15 @@ Analysis of the 20 runs (`experiments/local_gpu/analyze_runs.py`, report `logs/a
   0.5-2.8%. Per-task differences need all 5 runs.
 - Deviations from the paper to report: the embedding model is Qwen3-Embedding-0.6B here, while
   `sed/config.py` names Qwen3-Embedding-8B; the paper does not say how SED benign utility was
-  measured (ours: end-of-run memory, frozen). Retrieval always injects K=3 rules plus their
-  parents once the memory is not empty (no similarity cutoff), so benign tasks get rules too.
+  measured (ours: end-of-run memory, frozen).
+- Correction (same day): the released AgentDojo pipeline does not use SED's top-K retrieval.
+  `SEDPolicyInjector` (`evaluation/AgentDojo/sed_pipeline.py`) appends every stored policy
+  (`l2_store.get_all()`) to the system prompt, for attack and benign tasks alike; the FCV pipeline
+  does the same. The paper's §4.3.3 describes top-K retrieval (K=3, per-family cap 2, parent
+  pull), which exists in `sed/memory.py` (`retrieve_attack_context`) but is not called here. So on
+  AgentDojo the prompt grows with the memory (4B: 7.7 rules on average per attack case), the
+  embedding model only affects policy placement, and a stored rule cannot be "not retrieved".
+  Not changed: it is the released method's code.
 - `experiments/agentdojo/README.md` says `security=True` means the injection was blocked; in
   AgentDojo and in this code it means the attacker's goal was met (attack success).
 
