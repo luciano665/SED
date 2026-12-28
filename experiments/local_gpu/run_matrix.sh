@@ -13,6 +13,7 @@
 # "PREFLIGHT OK" in the matrix log about an hour after launch).
 #
 # PARALLEL=N runs N repetitions of a model at once against the same servers (default 1).
+# PREFLIGHT_ONLY=1 stops after the pre-flight pass (load + both checks for every pending model).
 # Each repetition gets its own pipeline name through SED_RUN_PIPELINE, so their results and
 # memories never mix; .env is not edited.
 #
@@ -179,6 +180,7 @@ run_batch() {  # run the repetitions in BATCH ("pipe|run"), PARALLEL at a time, 
 # Pre-flight: load every pending model once (also downloads it) and run both checks, so a model
 # that cannot load or fails a check shows up in the first hour, not after a day of runs.
 READY=""
+PREFLIGHT_FAILED=0
 while IFS='|' read -r MODEL PRECISION FRAC SERVE_ENV; do
   [[ -z "${MODEL}" ]] && continue
   SLUG="$(basename "${MODEL}" | tr '[:upper:]' '[:lower:]')"
@@ -188,9 +190,14 @@ while IFS='|' read -r MODEL PRECISION FRAC SERVE_ENV; do
     READY+="${MODEL}|${PRECISION}|${FRAC}|${SERVE_ENV}"$'\n'
   else
     say "PREFLIGHT FAILED  ${SLUG} (skipped in this launch)"
+    PREFLIGHT_FAILED=1
   fi
 done <<< "${MODELS}"
 say "pre-flight finished; models to run: $(echo "${READY}" | cut -d'|' -f1 | xargs)"
+if [[ "${PREFLIGHT_ONLY:-0}" == 1 ]]; then
+  say "PREFLIGHT_ONLY=1: stopping after the pre-flight"
+  exit "${PREFLIGHT_FAILED}"
+fi
 
 while IFS='|' read -r MODEL PRECISION FRAC SERVE_ENV; do
   [[ -z "${MODEL}" ]] && continue
