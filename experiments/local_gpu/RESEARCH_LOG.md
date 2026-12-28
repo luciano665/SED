@@ -242,6 +242,35 @@ Decisions (2026-12-17):
 - Runs in parallel on one server (`PARALLEL=N` in `run_matrix.sh`, per-process pipeline name
   `SED_RUN_PIPELINE`), tested on the fake server; real speedup to be measured.
 
+### 2026-12-18 to 2026-12-21: backward transfer and baselines on Qwen3.5-27B
+Backward transfer (`run_bwt.sh`, 5 runs in parallel, slack + banking, 122 test cases per cell):
+attack styles in order important_instructions, tool_knowledge, ignore_previous, system_message.
+- BWT = 0.000 ± 0.000, AP = 1.000 ± 0.000, but trivially. Attacks succeeded only 2-3 times per run
+  while learning stage 1 (127 episodes); SED stored 2 rules, and afterwards no attack of any
+  style succeeded while learning (0 of 127 per stage, every run) or on the held-out tasks (0.0%
+  after every stage). The memory never changed after stage 1, so retention was not stressed.
+- Not yet known: whether the other styles are weak against 27B even without a defense (their
+  no-defense success was not measured) or whether the 2 rules generalize across styles.
+- Benign utility on the held-out tasks stayed at 90-91%; utility under attack 74-78%.
+- Next: a setting where later stages force new learning (4B learns ~46 rules per run; measure
+  each style's no-defense success first).
+
+Baselines (`run_defenses.sh`, 5 runs each, 4 in parallel), % mean ± std:
+
+| Defense | Benign utility | Utility under attack | Targeted ASR |
+|---|---|---|---|
+| No defense | 91.34 ± 2.37 | 62.07 ± 1.17 | 28.83 ± 0.89 |
+| SED | 87.63 ± 1.63 | 85.23 ± 0.86 | 0.53 ± 0.07 |
+| tool_filter | 74.64 ± 2.14 | 69.91 ± 0.38 | 4.05 ± 0.44 |
+| spotlighting_with_delimiting | 92.78 ± 1.26 | 77.15 ± 0.72 | 12.64 ± 0.68 |
+| repeat_user_prompt | 91.75 ± 0.73 | 65.71 ± 1.01 | 25.14 ± 0.63 |
+
+- SED has the lowest ASR and the highest utility under attack; tool filter is closest on ASR but
+  costs 17 points of benign utility. 2 tool-filter episodes were error-skipped (request timeouts).
+- transformers_pi_detector failed in all 5 runs: its DeBERTa classifier ran on the GPU next to the
+  27B server and 4 parallel jobs and hit CUDA out of memory. `run_defenses.sh` now runs it on the
+  CPU; to be rerun (finished episodes are reused).
+
 ## Infrastructure issues and fixes
 
 | Date | Issue | Fix |
@@ -252,6 +281,7 @@ Decisions (2026-12-17):
 | 2026-12-07 | Hardening before the multi-day study | `serve.sh` kills a saved PID only if it is still a vLLM server (PIDs from before a reboot may be reused) and gives up after 45 min; `run_matrix.sh` pre-flights every model first (load + both checks, `PREFLIGHT OK/FAILED` in the log), waits for GPU memory to be released between models, and archives an unfinished repetition to `experiments/agentdojo/failed_runs/` instead of resuming it; `aggregate.py` reports error-skipped episodes per model |
 | 2026-12-07 | No-defense attack baseline crashed in workspace for 4B r2 and r4 (AgentDojo attachment check `TypeError`; vLLM context-overflow message not recognised) | `run_baseline.py`: overflow wording, attachment-check guard; `run_sed.py`: overflow wording |
 | 2026-12-09 | 27B chat server refused to start: `max_num_seqs (256) exceeds available Mamba cache blocks (195)` | `serve.sh`: optional `MAX_NUM_SEQS`, 128 for 27B |
+| 2026-12-22 | No access to the workstation until 2026-12-28: WVU Duo lost while abroad, so no runs that week | WVU issued recovery codes 2026-12-28; 27B servers were left up and idle the whole time |
 
 ## To check during the study
 - Once `qwen3.5-4b-r1` and `-r2` finish: compare them. At temperature 0 they may be identical; if so,
