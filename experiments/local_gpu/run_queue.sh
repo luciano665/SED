@@ -3,15 +3,16 @@
 #
 #   setsid nohup bash experiments/local_gpu/run_queue.sh > experiments/agentdojo/logs/queue_nohup.out 2>&1 < /dev/null &
 #
-#   0. Mistral pre-flight (run_matrix.sh PREFLIGHT_ONLY=1): both Mistral models load and pass
-#      check.py and check_learning.py, so a serving problem shows in the first hour.
+#   0. Pre-flight of the new families (run_matrix.sh PREFLIGHT_ONLY=1): the Mistral and Llama
+#      models load and pass check.py and check_learning.py, so a serving problem shows in the
+#      first hour (Llama needs a Hugging Face token with access to the meta-llama models).
 #   1. Qwen3.5-27B (servers reused if up):
 #        injection-detector baseline rerun (run_defenses.sh, on the CPU)  | at the same time
 #        no-defense success of the other attack styles (run_styles.sh)    |
 #   2. Qwen3.5-4B:
 #        backward transfer (run_bwt.sh)                                    | at the same time
 #        no-defense success of the other attack styles (run_styles.sh)    |
-#   3. Mistral model-size study (run_matrix.sh), only if step 0 passed.
+#   3. Model-size study of the new families (run_matrix.sh): the models that passed step 0.
 #
 # Every launcher skips what it finished before, so the queue can simply be started again.
 # Progress: monitor.py jobs (every run log) and logs/queue_<stamp>.log (one line per step).
@@ -25,7 +26,8 @@ L="experiments/local_gpu"
 
 Q27="Qwen/Qwen3.5-27B-GPTQ-Int4"
 Q4="Qwen/Qwen3.5-4B"
-MISTRAL_MODELS="${MISTRAL_MODELS:-mistralai/Ministral-8B-Instruct-2410|BF16|0.78
+NEW_MODELS="${NEW_MODELS:-mistralai/Ministral-8B-Instruct-2410|BF16|0.78
+meta-llama/Llama-3.1-8B-Instruct|BF16|0.78
 mistralai/Mistral-Small-3.2-24B-Instruct-2506|FP8|0.84|QUANTIZATION=fp8}"
 
 say() { echo "$(date '+%F %T') $*" | tee -a "${QUEUE_LOG}"; }
@@ -102,17 +104,25 @@ bwt_4b()       { MODEL="${Q4}" PARALLEL=3 bash "${L}/run_bwt.sh" > /dev/null 2>&
 styles_4b()    { MODEL="${Q4}" PARALLEL=2 bash "${L}/run_styles.sh" > /dev/null 2>&1; }
 stage_27b()    { ensure_model "${Q27}" 0.84 "MAX_NUM_SEQS=128" && archive_detector && both detector_27b styles_27b; }
 stage_4b()     { ensure_model "${Q4}" 0.78 && both bwt_4b styles_4b; }
-mistral_pre()  { MODELS="${MISTRAL_MODELS}" PREFLIGHT_ONLY=1 bash "${L}/run_matrix.sh" > /dev/null 2>&1; }
-mistral_run()  { MODELS="${MISTRAL_MODELS}" PARALLEL=4 bash "${L}/run_matrix.sh" > /dev/null 2>&1; }
+# Only the models that pass the pre-flight go on to the study.
+new_pre()      { MODELS="${NEW_MODELS}" PREFLIGHT_ONLY=1 bash "${L}/run_matrix.sh" > /dev/null 2>&1; }
+new_run()      { [[ -n "${NEW_OK}" ]] && MODELS="${NEW_OK}" PARALLEL=4 bash "${L}/run_matrix.sh" > /dev/null 2>&1; }
 
 say "queue start: log=${QUEUE_LOG#"${ROOT}"/} (each launcher writes its own log next to this one)"
-mistral_ok=0
-step "0 Mistral pre-flight" mistral_pre && mistral_ok=1
+step "0 Mistral + Llama pre-flight" new_pre
+# keep the models whose pre-flight passed (run_matrix.sh logs "PREFLIGHT OK      <slug>")
+NEW_OK=""
+while IFS= read -r line; do
+  [[ -z "${line}" ]] && continue
+  slug="$(basename "${line%%|*}" | tr '[:upper:]' '[:lower:]')"
+  if grep -q "PREFLIGHT OK      ${slug}$" "$(ls -t "${LOG_DIR}"/matrix_*.log | head -1)"; then NEW_OK+="${line}"$'\n'
+  else say "${slug}: pre-flight did not pass; left out of step 3"; fi
+done <<< "${NEW_MODELS}"
 step "1 Qwen3.5-27B: detector baseline + attack styles" stage_27b
 step "2 Qwen3.5-4B: backward transfer + attack styles" stage_4b
-if (( mistral_ok )); then
-  step "3 Mistral model-size study" mistral_run
+if [[ -n "${NEW_OK}" ]]; then
+  step "3 Mistral + Llama model-size study" new_run
 else
-  say "STEP 3 Mistral model-size study: skipped (pre-flight failed; see the newest matrix_*.log)"
+  say "STEP 3 Mistral + Llama model-size study: skipped (no model passed the pre-flight; see the newest matrix_*.log)"
 fi
 say "queue finished"
