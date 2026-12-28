@@ -506,7 +506,7 @@ def build(log: Path, st: State) -> Layout:
 # ─── jobs view: every run going at once ───────────────────────────────────────
 
 JOB_LOGS = ("sed_full_agentdojo_*.log", "baseline_*.log", "defense_*.log", "bwt_*.log")
-LAUNCHER = re.compile(r"^(?:bwt|defenses|matrix)_\d{8}_\d{6}\.log$")
+LAUNCHER = re.compile(r"^(?:bwt|defenses|matrix|styles|queue)_\d{8}_\d{6}\.log$")
 BWT_LINE = re.compile(r"^\[BWT\] (\w+) stage (\d+): (.*)$")
 
 
@@ -514,7 +514,7 @@ def job_logs(active_minutes: float) -> tuple[list[Path], list[Path]]:
     """Run logs written to in the last active_minutes, and the launchers' own logs."""
     now = time.time()
     runs, launchers = [], []
-    for pat in JOB_LOGS + ("defenses_*.log", "matrix_*.log"):
+    for pat in JOB_LOGS + ("defenses_*.log", "matrix_*.log", "styles_*.log", "queue_*.log"):
         for p in LOG_DIR.glob(pat):
             if p.name.startswith("baseline_summary_") or now - p.stat().st_mtime > active_minutes * 60:
                 continue
