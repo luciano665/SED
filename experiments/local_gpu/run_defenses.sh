@@ -60,6 +60,12 @@ job() {  # DEFENSE RUN
   T0=$(date +%s)
   say "${PIPE} + ${D}: start -> ${log#"${ROOT}"/}"
   for MODE in nodefense-benign nodefense-attack; do
+    # The injection detector is a small classifier that transformers puts on the GPU when it can; with
+    # several jobs next to the chat server that runs out of GPU memory, so it runs on the CPU, with
+    # DETECTOR_THREADS CPU threads per job (the machine is shared).
+    if [[ "${D}" == transformers_pi_detector ]]; then
+      export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS="${DETECTOR_THREADS:-4}" MKL_NUM_THREADS="${DETECTOR_THREADS:-4}"
+    fi
     SED_RUN_PIPELINE="${PIPE}" "${PY}" experiments/agentdojo/run_baseline.py --mode "${MODE}" --defense "${D}" \
       --suites "${SUITES}" >> "${log}" 2>&1 || { status=run_failed; break; }
   done
