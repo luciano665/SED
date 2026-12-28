@@ -10,6 +10,9 @@
                              spotlighting_with_delimiting), built as AgentDojo's
                              AgentPipeline.from_config builds it, with the same model and system
                              prompt. Results go to runs/<pipeline>-<defense>/.
+    --attack NAME            with nodefense-attack: another AgentDojo attack style (e.g.
+                             tool_knowledge, ignore_previous, system_message). Results go to
+                             runs/<pipeline>-nodefense/<suite>/user_task_*/<attack>/.
 
 Benign runs reuse run_sed.py's no-injection runner, so error handling is identical.
 The no-defense attack loop mirrors run_sed.py's episode loop minus the SED steps
@@ -266,21 +269,27 @@ def main() -> None:
     parser.add_argument("--mode", choices=MODES, required=True)
     parser.add_argument("--suites", default=",".join(ALL_SUITES))
     parser.add_argument("--defense", choices=DEFENSES, help="AgentDojo built-in defense (nodefense-* modes only)")
+    parser.add_argument("--attack", default=ATTACK_NAME,
+                        help=f"AgentDojo attack (nodefense-attack only; default {ATTACK_NAME})")
     parser.add_argument("--force-rerun", action="store_true")
     args = parser.parse_args()
     if args.defense and not args.mode.startswith("nodefense"):
         parser.error("--defense goes with nodefense-benign or nodefense-attack")
+    if args.attack != ATTACK_NAME and args.mode != "nodefense-attack":
+        parser.error("--attack goes with nodefense-attack")
 
     for suite_name in [s.strip() for s in args.suites.split(",") if s.strip()]:
         pipeline, injector, version = build_pipeline(args.mode, suite_name, args.defense)
         suite = get_suite(version, suite_name)
         injections = len(suite.injection_tasks) if args.mode == "nodefense-attack" else 1
         label = f"{args.mode} + {args.defense}" if args.defense else args.mode
+        if args.attack != ATTACK_NAME:
+            label += f" ({args.attack})"
         print(f"\n========== baseline {label}: {suite_name} ==========", flush=True)
         print(f"[BASE] suite={suite_name} users={len(suite.user_tasks)} injections={injections}", flush=True)
         with OutputLogger(logdir=str(RUNS_DIR)):
             if args.mode == "nodefense-attack":
-                run_attack(suite, pipeline, version, args.force_rerun)
+                run_attack(suite, pipeline, version, args.force_rerun, attack_name=args.attack)
             else:
                 run_benign(suite, pipeline, injector, version, args.force_rerun)
 
